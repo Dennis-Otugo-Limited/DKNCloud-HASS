@@ -112,6 +112,12 @@ if not hasattr(exceptions_module, "ConfigEntryAuthFailed"):
 
     exceptions_module.ConfigEntryAuthFailed = ConfigEntryAuthFailed
 
+if not hasattr(exceptions_module, "HomeAssistantError"):
+
+    class HomeAssistantError(Exception): ...
+
+    exceptions_module.HomeAssistantError = HomeAssistantError
+
 if not hasattr(config_entries_module, "SOURCE_REAUTH"):
     config_entries_module.SOURCE_REAUTH = "reauth"
 
@@ -187,7 +193,13 @@ if not hasattr(climate_const_module, "ClimateEntityFeature"):
 
     class ClimateEntityFeature(IntFlag):
         TARGET_TEMPERATURE = 1
-        FAN_MODE = 2
+        TARGET_TEMPERATURE_RANGE = 2
+        TARGET_HUMIDITY = 4
+        FAN_MODE = 8
+        PRESET_MODE = 16
+        SWING_MODE = 32
+        TURN_OFF = 128
+        TURN_ON = 256
 
     climate_const_module.ClimateEntityFeature = ClimateEntityFeature
 
@@ -371,7 +383,7 @@ def test_heat_cool_exposed_when_device_supports_and_opt_in_enabled() -> None:
 
 
 def test_heat_cool_retained_when_current_mode_loses_support() -> None:
-    """The current HEAT_COOL mode should remain visible even if support disappears."""
+    """The current HEAT_COOL mode should remain visible if support disappears."""
 
     device = {
         "name": "Zone",
@@ -390,3 +402,104 @@ def test_heat_cool_retained_when_current_mode_loses_support() -> None:
         HVACMode.DRY,
         HVACMode.HEAT_COOL,
     ]
+
+
+# ---------------------------------------------------------------------------
+# Tests for climate.set_temperature action support (HA 2025.11.2+)
+# ---------------------------------------------------------------------------
+
+ClimateEntityFeature = climate_const_module.ClimateEntityFeature
+
+
+def test_supported_features_always_includes_target_temperature() -> None:
+    """TARGET_TEMPERATURE must be advertised regardless of HVAC mode."""
+
+    for mode_code, expected_mode in [
+        ("0", HVACMode.OFF),
+        ("1", HVACMode.COOL),
+        ("2", HVACMode.HEAT),
+        ("3", HVACMode.FAN_ONLY),
+        ("4", HVACMode.HEAT_COOL),
+        ("5", HVACMode.DRY),
+    ]:
+        device = {
+            "name": "Zone",
+            "modes": "11111",
+            "mode": mode_code,
+            "power": "1" if mode_code != "0" else "0",
+        }
+        entity = _make_climate(device, heat_cool_opt_in=True)
+
+        features = entity.supported_features
+        assert (
+            features & ClimateEntityFeature.TARGET_TEMPERATURE
+        ), f"TARGET_TEMPERATURE not in features for mode {expected_mode}"
+
+
+def test_set_temperature_raises_error_in_off_mode() -> None:
+    """set_temperature should raise HomeAssistantError in OFF mode."""
+    import pytest
+
+    device = {
+        "name": "Zone",
+        "modes": "11111",
+        "mode": "1",
+        "power": "0",  # OFF
+    }
+    entity = _make_climate(device, heat_cool_opt_in=True)
+
+    with pytest.raises(exceptions_module.HomeAssistantError) as exc_info:
+        import asyncio
+
+        asyncio.get_event_loop().run_until_complete(
+            entity.async_set_temperature(temperature=22)
+        )
+
+    assert "off mode" in str(exc_info.value).lower()
+    assert "DKN Cloud" in str(exc_info.value)
+
+
+def test_set_temperature_raises_error_in_dry_mode() -> None:
+    """set_temperature should raise HomeAssistantError in DRY mode."""
+    import pytest
+
+    device = {
+        "name": "Zone",
+        "modes": "11111",
+        "mode": "5",  # DRY
+        "power": "1",
+    }
+    entity = _make_climate(device, heat_cool_opt_in=True)
+
+    with pytest.raises(exceptions_module.HomeAssistantError) as exc_info:
+        import asyncio
+
+        asyncio.get_event_loop().run_until_complete(
+            entity.async_set_temperature(temperature=22)
+        )
+
+    assert "dry mode" in str(exc_info.value).lower()
+    assert "DKN Cloud" in str(exc_info.value)
+
+
+def test_set_temperature_raises_error_in_fan_only_mode() -> None:
+    """set_temperature should raise HomeAssistantError in FAN_ONLY mode."""
+    import pytest
+
+    device = {
+        "name": "Zone",
+        "modes": "11111",
+        "mode": "3",  # FAN_ONLY
+        "power": "1",
+    }
+    entity = _make_climate(device, heat_cool_opt_in=True)
+
+    with pytest.raises(exceptions_module.HomeAssistantError) as exc_info:
+        import asyncio
+
+        asyncio.get_event_loop().run_until_complete(
+            entity.async_set_temperature(temperature=22)
+        )
+
+    assert "fan_only mode" in str(exc_info.value).lower()
+    assert "DKN Cloud" in str(exc_info.value)

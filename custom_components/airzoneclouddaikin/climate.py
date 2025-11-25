@@ -10,6 +10,7 @@ from homeassistant.components.climate import ClimateEntity
 from homeassistant.components.climate.const import ClimateEntityFeature, HVACMode
 from homeassistant.const import ATTR_TEMPERATURE, PRECISION_WHOLE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import CONNECTION_NETWORK_MAC, DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -406,8 +407,12 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
 
         mode = self.hvac_mode
         if mode not in (HVACMode.COOL, HVACMode.HEAT, HVACMode.HEAT_COOL):
-            _LOGGER.debug("Ignoring set_temperature in mode %s", mode)
-            return
+            mode_name = mode.value if mode else "unknown"
+            raise HomeAssistantError(
+                f"Cannot set temperature in {mode_name} mode. "
+                "Switch to Cool, Heat, or Auto mode first. "
+                "(DKN Cloud does not support temperature control in this mode)"
+            )
 
         await self._auto_exit_away_if_needed("set_temperature")
 
@@ -642,13 +647,21 @@ class AirzoneClimate(CoordinatorEntity[AirzoneCoordinator], ClimateEntity):
     def supported_features(self) -> ClimateEntityFeature:
         """Return IntFlag capabilities; NEVER return a plain int."""
         feats: ClimateEntityFeature = ClimateEntityFeature(0)
+
+        # Always advertise TARGET_TEMPERATURE so the climate.set_temperature
+        # action is available. The action handler raises an error if called
+        # in an unsupported mode (OFF, DRY, FAN_ONLY).
+        feats |= ClimateEntityFeature.TARGET_TEMPERATURE
+
         mode = self.hvac_mode
-        if mode in (HVACMode.COOL, HVACMode.HEAT, HVACMode.HEAT_COOL):
-            feats |= ClimateEntityFeature.TARGET_TEMPERATURE
+        if mode in (
+            HVACMode.COOL,
+            HVACMode.HEAT,
+            HVACMode.HEAT_COOL,
+            HVACMode.FAN_ONLY,
+        ):
             feats |= ClimateEntityFeature.FAN_MODE
-        elif mode == HVACMode.FAN_ONLY:
-            feats |= ClimateEntityFeature.FAN_MODE
-        # DRY/OFF: no temperature/fan controls
+        # DRY/OFF: no fan controls
 
         # Presets always available (mapped to scenary)
         feats |= ClimateEntityFeature.PRESET_MODE
